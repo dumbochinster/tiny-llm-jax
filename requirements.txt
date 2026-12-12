@@ -1,0 +1,4 @@
+numpy
+jax          # on a TPU: pip install "jax[tpu]"
+datasets
+tokenizers
