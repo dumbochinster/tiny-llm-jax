@@ -68,13 +68,13 @@ def make_scorer(cfg):
     return token_logprobs
 
 
-def pick_answer(token_logprobs, params, tok, context, options):
+def pick_answer(token_logprobs, params, tok, context, options, max_len):
     ctx_ids = tok.encode(context).ids
-    batch = np.zeros((MAX_OPTIONS, MAX_LEN), np.int32)
+    batch = np.zeros((MAX_OPTIONS, max_len), np.int32)
     spans = []
     for i, option in enumerate(options):
         opt_ids = tok.encode(" " + option).ids
-        ids = (ctx_ids + opt_ids)[-MAX_LEN:]  # if too long, cut from the front
+        ids = (ctx_ids + opt_ids)[-max_len:]  # if too long, cut from the front
         batch[i, :len(ids)] = ids
         spans.append((max(1, len(ids) - len(opt_ids)), len(ids)))
 
@@ -102,9 +102,10 @@ def main():
     for path in args.ckpt:
         params, cfg = load_checkpoint(path)
         scorer = make_scorer(cfg)
+        max_len = min(MAX_LEN, cfg.seq_len)
         results[path] = {}
         for name in names:
-            correct = sum(pick_answer(scorer, params, tok, c, o) == a for c, o, a in questions[name])
+            correct = sum(pick_answer(scorer, params, tok, c, o, max_len) == a for c, o, a in questions[name])
             results[path][name] = 100 * correct / len(questions[name])
             print(f"{path} | {name}: {results[path][name]:.1f}%", flush=True)
 

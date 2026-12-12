@@ -6,6 +6,7 @@ import numpy as np
 
 from config import ModelConfig
 from model import apply_rope, forward, init_params, rope_tables
+from optim import all_finite, scaler_init, scaler_update
 
 cfg = ModelConfig(vocab_size=100, dim=64, n_layers=2, n_heads=4, seq_len=16, remat=False)
 params = init_params(cfg, jax.random.PRNGKey(0))
@@ -37,8 +38,22 @@ def test_rope_only_cares_about_distance():
     assert np.isclose(q_all[3] @ k_all[1], q_all[10] @ k_all[8], atol=1e-5)
 
 
+def test_loss_scaler():
+    s = scaler_init(1024.0)
+    # overflow -> halve the scale and start counting again
+    bad = {"w": jnp.array([1.0, jnp.inf])}
+    s = scaler_update(s, all_finite(bad))
+    assert float(s["scale"]) == 512.0 and int(s["good_steps"]) == 0
+    # enough good steps in a row -> double it
+    good = {"w": jnp.array([1.0, 2.0])}
+    for _ in range(3):
+        s = scaler_update(s, all_finite(good), grow_every=3)
+    assert float(s["scale"]) == 1024.0
+
+
 if __name__ == "__main__":
     test_output_shape()
     test_no_peeking_at_the_future()
     test_rope_only_cares_about_distance()
+    test_loss_scaler()
     print("all good")

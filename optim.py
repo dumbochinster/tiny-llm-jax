@@ -40,6 +40,29 @@ def clip_grads(grads, max_norm=1.0):
     return tree_map(lambda g: g * scale, grads), norm
 
 
+# --- fp16 loss scaling ---
+# float16 can't store really tiny numbers, so small gradients just become 0 and the
+# model stops learning. the fix: multiply the loss by a big number (so every gradient
+# gets big too), then divide the gradients back down in float32 before the update.
+# if the number was too big and something overflows to inf, skip that step and halve it.
+# (bfloat16 on TPUs has a much bigger range, so it doesn't need this)
+
+def scaler_init(scale=2.0 ** 14):
+    return {"scale": jnp.array(scale, jnp.float32), "good_steps": jnp.zeros((), jnp.int32)}
+
+
+def all_finite(tree):
+    return jnp.all(jnp.stack([jnp.all(jnp.isfinite(x)) for x in jax.tree_util.tree_leaves(tree)]))
+
+
+def scaler_update(scaler, grads_ok, grow_every=1000):
+    good = jnp.where(grads_ok, scaler["good_steps"] + 1, 0)
+    scale = jnp.where(grads_ok, scaler["scale"], scaler["scale"] / 2)
+    # no overflow for a long time? try a bigger scale again
+    grow = good >= grow_every
+    return {"scale": jnp.where(grow, scale * 2, scale), "good_steps": jnp.where(grow, 0, good)}
+
+
 def lr_schedule(step, max_lr, warmup, total_steps):
     # ramp up for `warmup` steps, then cosine down to 10% of max
     warm = max_lr * (step + 1) / warmup

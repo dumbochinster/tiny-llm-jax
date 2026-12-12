@@ -111,9 +111,10 @@ def block(x, p, n_heads, cos, sin):
 
 
 def forward(params, tokens, cfg):
-    # mixed precision: master weights stay float32, but the math runs in bfloat16,
-    # which is what TPUs are built for. roughly 2x faster and half the memory
-    p = jax.tree_util.tree_map(lambda w: w.astype(jnp.bfloat16), params)
+    # mixed precision: master weights stay float32, but the math runs in 16 bit
+    # (bfloat16 on TPU, float16 on GPU). roughly 2x faster and half the memory
+    dtype = jnp.dtype(cfg.compute_dtype)
+    p = jax.tree_util.tree_map(lambda w: w.astype(dtype), params)
 
     T = tokens.shape[1]
     cos, sin = rope_tables(T, cfg.head_dim)

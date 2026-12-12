@@ -20,11 +20,12 @@ from jax.sharding import Mesh, NamedSharding, PartitionSpec as P
 from config import PRESETS
 from data import BinLoader
 from model import count_params, init_params, loss_fn
-from optim import adamw_init, adamw_update, clip_grads, lr_schedule
+from optim import (adamw_init, adamw_update, all_finite, clip_grads, lr_schedule,
+                   scaler_init, scaler_update)
 
 
-def save_checkpoint(path, params, opt_state, step, cfg):
-    state = jax.device_get({"params": params, "opt": opt_state})
+def save_checkpoint(path, params, opt_state, scaler, step, cfg):
+    state = jax.device_get({"params": params, "opt": opt_state, "scaler": scaler})
     tmp = path + ".tmp"
     with open(tmp, "wb") as f:
         pickle.dump({"step": step, "config": asdict(cfg), **state}, f)
@@ -44,6 +45,7 @@ def main():
     parser.add_argument("--log_every", type=int, default=20)
     parser.add_argument("--eval_every", type=int, default=500)
     parser.add_argument("--save_every", type=int, default=1000)
+    parser.add_argument("--precision", default="auto", choices=["auto", "bf16", "fp16", "fp32"])
     parser.add_argument("--no_remat", action="store_true")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--seed", type=int, default=0)
@@ -52,6 +54,14 @@ def main():
     cfg = PRESETS[args.preset]
     if args.no_remat:
         cfg = replace(cfg, remat=False)
+
+    platform = jax.devices()[0].platform
+    precision = args.precision
+    if precision == "auto":
+        # TPUs are built for bf16. older GPUs like the T4 are slow at bf16 but fast at fp16
+        precision = {"tpu": "bf16", "gpu": "fp16"}.get(platform, "fp32")
+    cfg = replace(cfg, compute_dtype={"bf16": "bfloat16", "fp16": "float16", "fp32": "float32"}[precision])
+    use_loss_scaling = precision == "fp16"
 
     np.random.seed(args.seed)
     sources = args.data.split(",")
@@ -80,23 +90,41 @@ def main():
         with open(ckpt_path, "rb") as f:
             ckpt = pickle.load(f)
         params, opt_state, start_step = ckpt["params"], ckpt["opt"], ckpt["step"]
+        scaler = ckpt.get("scaler") or scaler_init()
         print(f"resuming from step {start_step}")
     else:
         params = init_params(cfg, jax.random.PRNGKey(args.seed))
         opt_state = adamw_init(params)
+        scaler = scaler_init()
 
     params = jax.device_put(params, replicated)
     opt_state = jax.device_put(opt_state, replicated)
-    print(f"model: {args.preset}, {count_params(params) / 1e6:.1f}M parameters")
+    scaler = jax.device_put(scaler, replicated)
+    print(f"model: {args.preset}, {count_params(params) / 1e6:.1f}M parameters, {precision}")
 
     @partial(jax.jit, donate_argnums=(0, 1),
-             out_shardings=(replicated, replicated, replicated, replicated, replicated))
-    def train_step(params, opt_state, x, y):
-        loss, grads = jax.value_and_grad(loss_fn)(params, x, y, cfg)
+             out_shardings=(replicated,) * 6)
+    def train_step(params, opt_state, scaler, x, y):
+        if use_loss_scaling:
+            scale = scaler["scale"]
+            loss, grads = jax.value_and_grad(lambda p: loss_fn(p, x, y, cfg) * scale)(params)
+            loss = loss / scale
+            grads = jax.tree_util.tree_map(lambda g: g / scale, grads)
+            grads_ok = all_finite(grads)
+        else:
+            loss, grads = jax.value_and_grad(loss_fn)(params, x, y, cfg)
+
         grads, grad_norm = clip_grads(grads, 1.0)
         lr = lr_schedule(opt_state["t"], args.lr, args.warmup, total_steps)
-        params, opt_state = adamw_update(params, grads, opt_state, lr)
-        return params, opt_state, loss, grad_norm, lr
+        new_params, new_opt = adamw_update(params, grads, opt_state, lr)
+
+        if use_loss_scaling:
+            # gradients overflowed -> throw this step away, keep the old weights
+            keep = lambda new, old: jax.numpy.where(grads_ok, new, old)
+            new_params = jax.tree_util.tree_map(keep, new_params, params)
+            new_opt = jax.tree_util.tree_map(keep, new_opt, opt_state)
+            scaler = scaler_update(scaler, grads_ok)
+        return new_params, new_opt, scaler, loss, grad_norm, lr
 
     @jax.jit
     def eval_step(params, x, y):
@@ -114,7 +142,7 @@ def main():
     t0 = time.time()
     for step in range(start_step + 1, total_steps + 1):
         x, y = get_batch(train_data)
-        params, opt_state, loss, grad_norm, lr = train_step(params, opt_state, x, y)
+        params, opt_state, scaler, loss, grad_norm, lr = train_step(params, opt_state, scaler, x, y)
 
         if step % args.log_every == 0:
             loss = float(loss)  # this waits for the TPU to finish, so only do it sometimes
@@ -132,7 +160,7 @@ def main():
             t0 = time.time()
 
         if step % args.save_every == 0 or step == total_steps:
-            save_checkpoint(ckpt_path, params, opt_state, step, cfg)
+            save_checkpoint(ckpt_path, params, opt_state, scaler, step, cfg)
             print(f"---- saved {ckpt_path}", flush=True)
             t0 = time.time()
 
