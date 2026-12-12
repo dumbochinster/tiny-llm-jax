@@ -106,6 +106,10 @@ def main():
         x, y = loader.next_batch()
         return jax.device_put(x, split_batch), jax.device_put(y, split_batch)
 
+    if start_step >= total_steps:
+        print("this run is already finished, nothing to do")
+        return
+
     print("compiling (first step takes a minute)...")
     t0 = time.time()
     for step in range(start_step + 1, total_steps + 1):

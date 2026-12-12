@@ -10,6 +10,7 @@
 # all models use the SAME tokenizer so they can be compared fairly.
 
 import argparse
+import os
 
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers, trainers
 
@@ -33,7 +34,12 @@ def main():
     parser.add_argument("--chars", type=float, default=50e6, help="characters to sample per source")
     parser.add_argument("--vocab_size", type=int, default=32768)
     parser.add_argument("--out", default="tokenizer.json")
+    parser.add_argument("--force", action="store_true", help="retrain even if the file exists")
     args = parser.parse_args()
+
+    if os.path.exists(args.out) and not args.force:
+        print(f"{args.out} already exists, skipping (use --force to retrain)")
+        return
 
     tok = Tokenizer(models.BPE())
     # byte level = any text works, even emojis or weird unicode. nothing is ever "unknown"

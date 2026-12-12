@@ -21,13 +21,20 @@ def main():
     parser.add_argument("--tokenizer", default="tokenizer.json")
     parser.add_argument("--out", default="data")
     parser.add_argument("--val_every", type=int, default=200, help="every Nth document goes to val")
+    parser.add_argument("--force", action="store_true", help="redo it even if it's already done")
     args = parser.parse_args()
+
+    out_dir = os.path.join(args.out, args.source)
+    done_file = os.path.join(out_dir, "done.txt")
+    if os.path.exists(done_file) and not args.force:
+        # handy on kaggle: re-running the notebook doesn't download everything again
+        print(f"{args.source} is already prepared ({open(done_file).read().strip()}), skipping")
+        return
 
     tok = Tokenizer.from_file(args.tokenizer)
     eot = tok.token_to_id("<|endoftext|>")
     assert tok.get_vocab_size() < 2 ** 16, "vocab too big for uint16"
 
-    out_dir = os.path.join(args.out, args.source)
     os.makedirs(out_dir, exist_ok=True)
     train_f = open(os.path.join(out_dir, "train.bin"), "wb")
     val_f = open(os.path.join(out_dir, "val.bin"), "wb")
@@ -65,7 +72,10 @@ def main():
 
     train_f.close()
     val_f.close()
-    print(f"\ndone: {n_train:,} train tokens, {n_val:,} val tokens from {n_docs:,} documents")
+    summary = f"{n_train:,} train tokens, {n_val:,} val tokens from {n_docs:,} documents"
+    with open(done_file, "w") as f:
+        f.write(summary)
+    print(f"\ndone: {summary}")
 
 
 if __name__ == "__main__":
