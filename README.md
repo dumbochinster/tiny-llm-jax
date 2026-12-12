@@ -27,8 +27,8 @@ v1 was pure NumPy on a laptop CPU. That's great for learning the math but way to
 | positions | learned position embedding | **RoPE** | rotates q and k by an angle based on position, so attention cares about *distance* between tokens. works better on long text |
 | normalization | LayerNorm | **RMSNorm** | simpler (no mean, no bias), same job, faster |
 | feed forward | ReLU | **SwiGLU** | adds a "gate" that decides what gets through. just works better, nobody's 100% sure why |
-| precision | float32 | **bfloat16** mixed precision | TPUs are built for bf16, ~2x faster, half the memory |
-| hardware | 1 CPU | **8 TPU cores** | each core gets 1/8 of the batch, gradients get averaged (data parallel) |
+| precision | float32 | **bfloat16** (TPU) or **float16 + loss scaling** (GPU) | 16 bit math is ~2x faster and half the memory. fp16 has a small range so tiny gradients turn into 0, loss scaling fixes that |
+| hardware | 1 CPU | **8 TPU cores** or **2 GPUs** | each device gets a slice of the batch, gradients get averaged (data parallel) |
 | data | 1MB of Shakespeare | billions of tokens available | |
 
 No flax, no optax, no pre-built layers. Every layer and the AdamW optimizer are written out in [model.py](model.py) and [optim.py](optim.py).
@@ -65,6 +65,10 @@ Random guessing = 25% on all three.
 
 The notebook does everything: tokenizer, data, 3 training runs, comparison, benchmarks. Change `TOKENS` at the top to train longer or shorter. Training prints its speed and an ETA so you know if it fits in the session.
 
+### No TPU? Use Kaggle's free GPUs instead
+
+Same steps with [kaggle_gpu.ipynb](kaggle_gpu.ipynb) and **Accelerator = GPU T4 x2**. T4s are much slower than a TPU, so it uses the `mini` model (~60M params, 512 tokens of context) and fewer tokens. Precision is picked automatically: bf16 on TPU, fp16 with loss scaling on GPU (T4s can't do bf16 fast).
+
 ## Running it locally (tiny version, just to see it work)
 
 ```
@@ -89,16 +93,17 @@ python generate.py --ckpt checkpoints/run/ckpt.pkl
 ## Files
 
 ```
-config.py           model sizes (tiny / small / base)
+config.py           model sizes (tiny / mini / small / base)
 model.py            the transformer: RMSNorm, RoPE, attention, SwiGLU, loss
-optim.py            AdamW, gradient clipping, learning rate schedule
+optim.py            AdamW, gradient clipping, lr schedule, fp16 loss scaling
 data.py             where every dataset comes from + the batch loader
 train_tokenizer.py  BPE tokenizer
 prepare_data.py     dataset -> tokens on disk
 train.py            training loop, multi-core, checkpoints, resume
 generate.py         text generation (compare several models at once)
 evaluate.py         SciQ / ARC-Easy / HellaSwag
-kaggle_tpu.ipynb    the whole thing as a kaggle notebook
+kaggle_tpu.ipynb    the whole thing as a kaggle notebook (TPU)
+kaggle_gpu.ipynb    same thing for kaggle's free T4 GPUs
 ```
 
 ## Credits
